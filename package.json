@@ -3,7 +3,7 @@
   "displayName": "AutoScribe",
   "publisher": "noyankgtkin",
   "description": "Automatic zero-setup note backup and synchronization for Visual Studio Code.",
-  "version": "0.0.4",
+  "version": "0.1.0",
   "icon": "icon.png",
   "license": "MIT",
   "repository": {
@@ -36,6 +36,11 @@
     "onStartupFinished"
   ],
   "main": "./out/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    }
+  },
   "contributes": {
     "commands": [
       {
@@ -49,6 +54,14 @@
       {
         "command": "autoscribe.toggle",
         "title": "AutoScribe: Toggle Auto-Backup"
+      },
+      {
+        "command": "autoscribe.toggleCapture",
+        "title": "AutoScribe: Toggle Untitled Tab Capture"
+      },
+      {
+        "command": "autoscribe.toggleGitHubSync",
+        "title": "AutoScribe: Toggle GitHub Sync"
       }
     ],
     "configuration": {
@@ -58,7 +71,27 @@
         "autoscribe.enabled": {
           "type": "boolean",
           "default": true,
-          "description": "Enable or disable AutoScribe automatic backup."
+          "description": "Enable or disable AutoScribe automatic backup.",
+          "scope": "application"
+        },
+        "autoscribe.notesFolder": {
+          "type": "string",
+          "default": "",
+          "ignoreSync": true,
+          "description": "Absolute path of your notes folder. Set by the setup wizard. AutoScribe only ever backs up notes folders you have set up.",
+          "scope": "application"
+        },
+        "autoscribe.captureUntitled": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Save everything typed in untitled tabs, in **every** VS Code window and whichever project is open, to the `inbox` folder of your notes and upload it to GitHub. This includes any password, company code or customer data you type or paste there. You are responsible for what you put in these tabs.",
+          "scope": "application"
+        },
+        "autoscribe.autoSaveNotes": {
+          "type": "boolean",
+          "default": true,
+          "description": "Save files inside the notes folder automatically while you type.",
+          "scope": "application"
         },
         "autoscribe.backupMode": {
           "type": "string",
@@ -70,23 +103,26 @@
           ],
           "default": "onSave",
           "enumDescriptions": [
-            "Trigger backup when a file is saved",
+            "Trigger backup shortly after notes change",
             "Trigger backup periodically at set intervals",
             "Trigger backup on save AND periodically",
             "Manual backup only (via syncNow command or status bar click)"
           ],
-          "description": "Backup trigger mode."
+          "description": "Backup trigger mode.",
+          "scope": "application"
         },
         "autoscribe.intervalMinutes": {
           "type": "number",
           "default": 15,
           "minimum": 1,
-          "description": "Interval in minutes for periodic backups (when mode is 'interval' or 'both')."
+          "description": "Interval in minutes for periodic backups (when mode is 'interval' or 'both').",
+          "scope": "application"
         },
         "autoscribe.gitAutoPush": {
           "type": "boolean",
           "default": true,
-          "description": "Enable or disable automatic pushing committed changes to remote repository."
+          "description": "Sync your notes with GitHub. When off, notes are saved on this computer only.",
+          "scope": "application"
         },
         "autoscribe.pushStrategy": {
           "type": "string",
@@ -101,29 +137,34 @@
             "Push periodically at set intervals",
             "Push only on manual sync or status bar click"
           ],
-          "description": "Remote Git Push strategy."
+          "description": "Remote Git Push strategy.",
+          "scope": "application"
         },
         "autoscribe.pushIntervalMinutes": {
           "type": "number",
           "default": 15,
           "minimum": 1,
-          "description": "Interval in minutes for pushing local commits to remote repository (when pushStrategy is 'interval')."
+          "description": "Interval in minutes for pushing local commits to remote repository (when pushStrategy is 'interval').",
+          "scope": "application"
         },
         "autoscribe.commitMessagePrefix": {
           "type": "string",
           "default": "AutoScribe Backup:",
-          "description": "Prefix used for git commit messages."
+          "description": "Prefix used for git commit messages.",
+          "scope": "application"
         },
         "autoscribe.syncOnStartup": {
           "type": "boolean",
-          "default": false,
-          "description": "Perform a backup automatically when VS Code opens."
+          "default": true,
+          "description": "Back up and fetch notes from your other computers when VS Code opens.",
+          "scope": "application"
         }
       }
     }
   },
   "scripts": {
-    "vscode:prepublish": "npm run compile",
+    "clean": "node -e \"require('fs').rmSync('out',{recursive:true,force:true})\"",
+    "vscode:prepublish": "npm run clean && npm run compile",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "pretest": "npm run compile && npm run lint",

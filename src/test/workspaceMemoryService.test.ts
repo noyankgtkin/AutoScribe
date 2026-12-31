@@ -19,26 +19,23 @@ class MockExtensionContext {
 }
 
 suite('WorkspaceMemoryService Unit Tests', () => {
-    test('addKnownNotesWorkspace adds valid folder to globalState memory', () => {
+    test('remembers folders once, most recent last, and skips missing ones', async () => {
         const mockContext = new MockExtensionContext() as any;
-        const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'autoscribe-mem-test-'));
-
+        const base = fs.mkdtempSync(path.join(os.tmpdir(), 'autoscribe-mem-test-'));
+        const [a, b] = ['a', 'b'].map(name => path.join(base, name));
+        fs.mkdirSync(a);
+        fs.mkdirSync(b);
         try {
-            WorkspaceMemoryService.addKnownNotesWorkspace(mockContext, tempDir);
-            const known = WorkspaceMemoryService.getKnownNotesWorkspaces(mockContext);
-
-            assert.strictEqual(known.length, 1);
-            assert.strictEqual(path.normalize(known[0]), path.normalize(tempDir));
-
-            WorkspaceMemoryService.removeKnownNotesWorkspace(mockContext, tempDir);
-            const updated = WorkspaceMemoryService.getKnownNotesWorkspaces(mockContext);
-            assert.strictEqual(updated.length, 0);
-
-        } finally {
-            try {
-                fs.rmSync(tempDir, { recursive: true, force: true });
-            } catch {
+            for (const folder of [a, b, a]) {
+                await WorkspaceMemoryService.addKnownNotesWorkspace(mockContext, folder);
             }
+            assert.deepStrictEqual(WorkspaceMemoryService.getKnownNotesWorkspaces(mockContext), [b, a]);
+            fs.renameSync(a, a + '-gone');
+            assert.deepStrictEqual(WorkspaceMemoryService.getKnownNotesWorkspaces(mockContext), [b]);
+            fs.renameSync(a + '-gone', a);
+            assert.deepStrictEqual(WorkspaceMemoryService.getKnownNotesWorkspaces(mockContext), [b, a]);
+        } finally {
+            fs.rmSync(base, { recursive: true, force: true });
         }
     });
 });

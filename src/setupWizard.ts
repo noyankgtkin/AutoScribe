@@ -1,168 +1,160 @@
-import * as vscode from 'vscode';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
-import { GitHubService } from './githubService';
+import * as vscode from 'vscode';
+import { askForCapture } from './captureConsent';
+import { ConfigManager } from './configManager';
+import { GitHubRepoInfo, GitHubService } from './githubService';
 import { GitService } from './gitService';
-import { WorkspaceSafetyService } from './workspaceSafetyService';
 import { WorkspaceMemoryService } from './workspaceMemoryService';
 
+/** Returns the problem, or undefined when the name is fine. The name is also used as a folder name. */
+export function validateRepoName(input: string): string | undefined {
+    const name = input.trim();
+    if (!name) {
+        return 'Repository name cannot be empty';
+    }
+    if (!/^[A-Za-z0-9._-]{1,100}$/.test(name) || /^\.+$/.test(name) || /\.git$/i.test(name)) {
+        return 'Use up to 100 letters (a-z), digits, ".", "-" or "_"';
+    }
+    return undefined;
+}
+
 export class SetupWizard {
-    public static async startWizard(
-        gitService: GitService,
-        context: vscode.ExtensionContext,
-        onComplete: () => void
-    ): Promise<void> {
-        const session = await GitHubService.getSession();
+    public static async startWizard(context: vscode.ExtensionContext, onComplete: () => void): Promise<void> {
+        const session = await GitHubService.signIn();
         if (!session) {
-            vscode.window.showErrorMessage('GitHub authentication was not completed.');
+            void vscode.window.showErrorMessage('GitHub authentication was not completed.');
             return;
         }
 
         const selection = await vscode.window.showQuickPick([
             {
                 label: '$(plus) Create new private notes repository & folder',
-                description: 'Enter repo name, pick base location, and create folder automatically',
-                action: 'create'
+                description: 'Enter a name, pick a location, and everything is created for you',
+                run: () => this.createNew(session)
             },
             {
                 label: '$(repo) Connect an existing GitHub repository',
-                description: 'Select an existing GitHub repo and connect it to a local folder',
-                action: 'existing'
+                description: 'Use notes you already have on GitHub, for example from another computer',
+                run: () => this.connectExisting(session)
             }
         ], {
             placeHolder: `Connected as ${session.account.label}. How would you like to setup your notes backup?`
         });
 
-        if (!selection) {
-            return;
-        }
-
-        if (selection.action === 'create') {
-            await this.handleCreateFlow(context, onComplete);
-        } else if (selection.action === 'existing') {
-            await this.handleExistingFlow(context, onComplete);
+        try {
+            const target = await selection?.run();
+            if (target) {
+                await this.finish(context, session, target.repo, target.folder, onComplete);
+            }
+        } catch (error: any) {
+            void vscode.window.showErrorMessage(`AutoScribe Setup Error: ${error.message || String(error)}`);
         }
     }
 
-    private static async handleCreateFlow(
-        context: vscode.ExtensionContext,
-        onComplete: () => void
-    ): Promise<void> {
-        const repoName = await vscode.window.showInputBox({
+    private static async createNew(session: vscode.AuthenticationSession): Promise<{ repo: GitHubRepoInfo; folder: string } | undefined> {
+        const input = await vscode.window.showInputBox({
             prompt: 'Enter a name for your private GitHub notes repository',
             value: 'autoscribe-notes',
-            validateInput: input => input.trim().length === 0 ? 'Repository name cannot be empty' : null
+            validateInput: validateRepoName
         });
-
-        if (!repoName) {
-            return;
+        if (!input) {
+            return undefined;
         }
 
-        const cleanRepoName = repoName.trim();
-
-        const baseFolderUri = await vscode.window.showOpenDialog({
-            canSelectFolders: true,
-            canSelectFiles: false,
-            canSelectMany: false,
-            openLabel: 'Select Base Directory for Notes Folder'
-        });
-
-        if (!baseFolderUri || baseFolderUri.length === 0) {
-            return;
+        const name = input.trim();
+        const folder = await this.pickNewFolder(name);
+        if (!folder) {
+            return undefined;
+        }
+        if (fs.existsSync(folder) && fs.readdirSync(folder).length > 0) {
+            throw new Error(`${folder} already contains files. Choose another name or location, or connect an existing repository.`);
         }
 
-        const parentPath = baseFolderUri[0].fsPath;
-        const targetFolderPath = path.join(parentPath, cleanRepoName);
-
-        try {
-            if (!fs.existsSync(targetFolderPath)) {
-                fs.mkdirSync(targetFolderPath, { recursive: true });
-            }
-        } catch (err: any) {
-            vscode.window.showErrorMessage(`Failed to create local notes folder: ${err.message}`);
-            return;
-        }
-
-        vscode.window.showInformationMessage(`Creating private GitHub repository '${cleanRepoName}'...`);
-        const createdRepo = await GitHubService.createPrivateRepo(cleanRepoName);
-        if (!createdRepo) {
-            return;
-        }
-
-        WorkspaceSafetyService.markAsNotesWorkspace(targetFolderPath);
-        WorkspaceMemoryService.addKnownNotesWorkspace(context, targetFolderPath);
-
-        const targetGitService = new GitService(targetFolderPath);
-        const initResult = await targetGitService.initializeRepo(createdRepo.cloneUrl);
-
-        if (initResult.success) {
-            vscode.window.showInformationMessage(`AutoScribe: ${initResult.message}`);
-            onComplete();
-
-            await vscode.commands.executeCommand(
-                'vscode.openFolder',
-                vscode.Uri.file(targetFolderPath),
-                { forceNewWindow: true }
-            );
-        } else {
-            vscode.window.showErrorMessage(`AutoScribe Setup Error: ${initResult.message}`);
-        }
+        const repo = await GitHubService.createPrivateRepo(session, name);
+        fs.mkdirSync(folder, { recursive: true });
+        return { repo, folder };
     }
 
-    private static async handleExistingFlow(
-        context: vscode.ExtensionContext,
-        onComplete: () => void
-    ): Promise<void> {
-        vscode.window.showInformationMessage('Fetching your GitHub repositories...');
-        const repos = await GitHubService.listUserRepos();
+    private static async pickNewFolder(name: string): Promise<string | undefined> {
+        const suggested = path.join(os.homedir(), name);
+        const choice = await vscode.window.showQuickPick([
+            { label: `$(home) ${suggested}`, description: 'Recommended', custom: false },
+            { label: '$(folder-opened) Choose another location...', description: '', custom: true }
+        ], { placeHolder: 'Where should your notes be kept on this computer?' });
+        if (!choice?.custom) {
+            return choice && suggested;
+        }
+        const parent = await this.pickFolder('Select Base Directory for Notes Folder');
+        return parent && path.join(parent, name);
+    }
 
+    private static async connectExisting(session: vscode.AuthenticationSession): Promise<{ repo: GitHubRepoInfo; folder: string } | undefined> {
+        const repos = await GitHubService.listUserRepos(session);
         if (repos.length === 0) {
-            vscode.window.showWarningMessage('No repositories found in your GitHub account.');
-            return;
+            void vscode.window.showWarningMessage('No repositories found in your GitHub account.');
+            return undefined;
         }
 
-        const repoSelection = await vscode.window.showQuickPick(
-            repos.map(r => ({
-                label: `$(repo) ${r.fullName}`,
-                description: r.private ? 'Private' : 'Public',
-                repo: r
-            })),
+        const selection = await vscode.window.showQuickPick(
+            repos.map(repo => ({ label: `$(repo) ${repo.fullName}`, description: repo.private ? 'Private' : 'Public', repo })),
             { placeHolder: 'Select a GitHub repository to connect' }
         );
-
-        if (!repoSelection) {
-            return;
+        if (!selection) {
+            return undefined;
         }
 
-        const folderUri = await vscode.window.showOpenDialog({
-            canSelectFolders: true,
-            canSelectFiles: false,
-            canSelectMany: false,
-            openLabel: 'Select Local Notes Folder to Connect'
-        });
-
-        if (!folderUri || folderUri.length === 0) {
-            return;
-        }
-
-        const targetFolderPath = folderUri[0].fsPath;
-        WorkspaceSafetyService.markAsNotesWorkspace(targetFolderPath);
-        WorkspaceMemoryService.addKnownNotesWorkspace(context, targetFolderPath);
-
-        const targetGitService = new GitService(targetFolderPath);
-        const initResult = await targetGitService.initializeRepo(repoSelection.repo.cloneUrl);
-
-        if (initResult.success) {
-            vscode.window.showInformationMessage(`AutoScribe: ${initResult.message}`);
-            onComplete();
-
-            await vscode.commands.executeCommand(
-                'vscode.openFolder',
-                vscode.Uri.file(targetFolderPath),
-                { forceNewWindow: true }
+        if (!selection.repo.private) {
+            const proceed = 'Use Public Repository';
+            const answer = await vscode.window.showWarningMessage(
+                `${selection.repo.fullName} is public`,
+                { modal: true, detail: 'Everyone on the internet will be able to read your notes.' },
+                proceed
             );
-        } else {
-            vscode.window.showErrorMessage(`AutoScribe Setup Error: ${initResult.message}`);
+            if (answer !== proceed) {
+                return undefined;
+            }
         }
+
+        const folder = await this.pickFolder('Select Local Notes Folder to Connect');
+        return folder ? { repo: selection.repo, folder } : undefined;
+    }
+
+    private static async pickFolder(openLabel: string): Promise<string | undefined> {
+        const picked = await vscode.window.showOpenDialog({
+            canSelectFolders: true, canSelectFiles: false, canSelectMany: false, openLabel
+        });
+        return picked?.[0]?.fsPath;
+    }
+
+    private static async finish(
+        context: vscode.ExtensionContext,
+        session: vscode.AuthenticationSession,
+        repo: GitHubRepoInfo,
+        folder: string,
+        onComplete: () => void
+    ): Promise<void> {
+        const result = await vscode.window.withProgress(
+            { location: vscode.ProgressLocation.Notification, title: `AutoScribe: Connecting ${repo.fullName}...` },
+            () => new GitService(folder, async () => session.accessToken).connect(repo.cloneUrl, GitHubService.identityOf(session))
+        );
+        if (result.status === 'failed') {
+            throw new Error(result.message);
+        }
+
+        await WorkspaceMemoryService.addKnownNotesWorkspace(context, folder);
+        await ConfigManager.update('notesFolder', folder);
+        await askForCapture(context, true);
+        onComplete();
+
+        if (result.status === 'connected') {
+            void vscode.window.showInformationMessage(`AutoScribe: ${result.message}`);
+        } else {
+            void vscode.window.showWarningMessage(
+                `AutoScribe: Your notes folder is ready on this computer, but syncing with GitHub failed. AutoScribe will keep trying. ${result.message}`
+            );
+        }
+        await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(folder), { forceNewWindow: true });
     }
 }

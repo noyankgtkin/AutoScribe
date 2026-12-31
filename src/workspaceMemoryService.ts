@@ -5,37 +5,18 @@ import * as path from 'path';
 export class WorkspaceMemoryService {
     private static readonly GLOBAL_STATE_KEY = 'autoscribe.knownNotesWorkspaces';
 
+    /** Folders that are missing right now are skipped but remembered: a drive may just be disconnected. */
     public static getKnownNotesWorkspaces(context: vscode.ExtensionContext): string[] {
-        const list = context.globalState.get<string[]>(this.GLOBAL_STATE_KEY, []);
-        const validList = list.filter(folderPath => {
-            try {
-                return fs.existsSync(folderPath) && fs.statSync(folderPath).isDirectory();
-            } catch {
-                return false;
-            }
-        });
-
-        if (validList.length !== list.length) {
-            context.globalState.update(this.GLOBAL_STATE_KEY, validList);
-        }
-
-        return validList;
+        return this.getAll(context).filter(folder => fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory());
     }
 
-    public static addKnownNotesWorkspace(context: vscode.ExtensionContext, folderPath: string): void {
+    public static async addKnownNotesWorkspace(context: vscode.ExtensionContext, folderPath: string): Promise<void> {
         const normalized = path.normalize(folderPath);
-        const currentList = this.getKnownNotesWorkspaces(context);
-
-        if (!currentList.includes(normalized)) {
-            currentList.push(normalized);
-            context.globalState.update(this.GLOBAL_STATE_KEY, currentList);
-        }
+        const others = this.getAll(context).filter(folder => folder !== normalized);
+        await context.globalState.update(this.GLOBAL_STATE_KEY, [...others, normalized]);
     }
 
-    public static removeKnownNotesWorkspace(context: vscode.ExtensionContext, folderPath: string): void {
-        const normalized = path.normalize(folderPath);
-        const currentList = this.getKnownNotesWorkspaces(context);
-        const updatedList = currentList.filter(p => p !== normalized);
-        context.globalState.update(this.GLOBAL_STATE_KEY, updatedList);
+    private static getAll(context: vscode.ExtensionContext): string[] {
+        return context.globalState.get<string[]>(this.GLOBAL_STATE_KEY, []);
     }
 }

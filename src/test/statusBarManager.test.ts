@@ -13,13 +13,12 @@ suite('StatusBarManager Unit Tests', () => {
     });
 
     test('Initial state is idle', () => {
-        assert.strictEqual(statusBar.getText(), '$(check) AutoScribe');
-        assert.strictEqual(statusBar.getTooltip(), 'AutoScribe: Ready. Click to backup now.');
+        assert.strictEqual(statusBar.getText(), '$(notebook) AutoScribe');
     });
 
-    test('setIdle with Date updates text with timestamp', () => {
+    test('setSynced shows the time of the last upload', () => {
         const testDate = new Date(2026, 6, 31, 14, 30);
-        statusBar.setIdle(testDate);
+        statusBar.setSynced(testDate);
         assert.ok(statusBar.getText().includes('$(check) AutoScribe'));
         assert.ok(statusBar.getText().includes('14:30') || statusBar.getText().includes('02:30'));
     });
@@ -29,9 +28,12 @@ suite('StatusBarManager Unit Tests', () => {
         assert.strictEqual(statusBar.getText(), '$(sync~spin) AutoScribe: Backing up...');
     });
 
-    test('setNoChanges updates status bar to clean state', () => {
-        statusBar.setNoChanges();
-        assert.strictEqual(statusBar.getText(), '$(check) AutoScribe: Clean');
+    test('a local-only save and a failed push do not look like a finished backup', () => {
+        statusBar.setSavedLocally(new Date());
+        assert.ok(!statusBar.getText().includes('$(check)'));
+        statusBar.setPushFailed('offline');
+        assert.ok(!statusBar.getText().includes('$(check)'));
+        assert.ok(String(statusBar.getTooltip()).includes('offline'));
     });
 
     test('setError updates status bar to error state', () => {

@@ -1,15 +1,18 @@
 import * as vscode from 'vscode';
+import { GitIdentity } from './gitService';
+
+const API = 'https://api.github.com';
+const PAGE_SIZE = 100;
+const MAX_PAGES = 20;
 
 export interface GitHubRepoInfo {
-    name: string;
     fullName: string;
     cloneUrl: string;
-    sshUrl: string;
     private: boolean;
 }
 
 export class GitHubService {
-    public static async getSession(): Promise<vscode.AuthenticationSession | undefined> {
+    public static async signIn(): Promise<vscode.AuthenticationSession | undefined> {
         try {
             return await vscode.authentication.getSession('github', ['repo'], { createIfNone: true });
         } catch {
@@ -17,75 +20,62 @@ export class GitHubService {
         }
     }
 
-    public static async createPrivateRepo(repoName: string): Promise<GitHubRepoInfo | undefined> {
-        const session = await this.getSession();
-        if (!session) {
-            vscode.window.showErrorMessage('GitHub authentication is required to create a repository.');
+    /** Token of an existing session. Never shows a sign-in prompt, so it is safe for background backups. */
+    public static async getTokenSilently(): Promise<string | undefined> {
+        try {
+            return (await vscode.authentication.getSession('github', ['repo'], { silent: true }))?.accessToken;
+        } catch {
             return undefined;
         }
+    }
 
-        const response = await fetch('https://api.github.com/user/repos', {
+    public static identityOf({ account }: vscode.AuthenticationSession): GitIdentity {
+        return { name: account.label, email: `${account.id}+${account.label}@users.noreply.github.com` };
+    }
+
+    public static async createPrivateRepo(session: vscode.AuthenticationSession, name: string): Promise<GitHubRepoInfo> {
+        return toRepoInfo(await this.request(session, '/user/repos', {
             method: 'POST',
-            headers: {
-                'Authorization': `Bearer ${session.accessToken}`,
-                'Accept': 'application/vnd.github.v3+json',
-                'Content-Type': 'application/json',
-                'User-Agent': 'VSCode-AutoScribe-Extension'
-            },
             body: JSON.stringify({
-                name: repoName,
+                name,
                 private: true,
                 description: 'Automated personal notes backup created by AutoScribe VS Code Extension',
                 'auto_init': false
             })
-        });
-
-        if (!response.ok) {
-            const errorData: any = await response.json().catch(() => ({}));
-            const msg = errorData.message || response.statusText;
-            vscode.window.showErrorMessage(`Failed to create GitHub repository: ${msg}`);
-            return undefined;
-        }
-
-        const data: any = await response.json();
-        return {
-            name: data.name,
-            fullName: data.full_name,
-            cloneUrl: data.clone_url,
-            sshUrl: data.ssh_url,
-            private: data.private
-        };
+        }));
     }
 
-    public static async listUserRepos(): Promise<GitHubRepoInfo[]> {
-        const session = await this.getSession();
-        if (!session) {
-            return [];
-        }
-
-        try {
-            const response = await fetch('https://api.github.com/user/repos?per_page=100&sort=updated', {
-                headers: {
-                    'Authorization': `Bearer ${session.accessToken}`,
-                    'Accept': 'application/vnd.github.v3+json',
-                    'User-Agent': 'VSCode-AutoScribe-Extension'
-                }
-            });
-
-            if (!response.ok) {
-                return [];
+    public static async listUserRepos(session: vscode.AuthenticationSession): Promise<GitHubRepoInfo[]> {
+        const repos: GitHubRepoInfo[] = [];
+        for (let page = 1; page <= MAX_PAGES; page++) {
+            const batch: any[] = await this.request(session, `/user/repos?per_page=${PAGE_SIZE}&sort=updated&page=${page}`);
+            repos.push(...batch.map(toRepoInfo));
+            if (batch.length < PAGE_SIZE) {
+                break;
             }
-
-            const data = (await response.json()) as any[];
-            return data.map(repo => ({
-                name: repo.name,
-                fullName: repo.full_name,
-                cloneUrl: repo.clone_url,
-                sshUrl: repo.ssh_url,
-                private: repo.private
-            }));
-        } catch {
-            return [];
         }
+        return repos;
     }
+
+    private static async request(session: vscode.AuthenticationSession, route: string, init: RequestInit = {}): Promise<any> {
+        const response = await fetch(API + route, {
+            ...init,
+            headers: {
+                'Authorization': `Bearer ${session.accessToken}`,
+                'Accept': 'application/vnd.github+json',
+                'Content-Type': 'application/json',
+                'User-Agent': 'VSCode-AutoScribe-Extension'
+            }
+        });
+        const data: any = await response.json().catch(() => ({}));
+        if (!response.ok) {
+            const details = Array.isArray(data.errors) ? data.errors.map((e: any) => e.message).filter(Boolean).join(' ') : '';
+            throw new Error(`GitHub: ${[data.message || response.statusText, details].filter(Boolean).join(' ')}`);
+        }
+        return data;
+    }
+}
+
+function toRepoInfo(repo: any): GitHubRepoInfo {
+    return { fullName: repo.full_name, cloneUrl: repo.clone_url, private: repo.private };
 }
